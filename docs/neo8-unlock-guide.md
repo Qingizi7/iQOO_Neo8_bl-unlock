@@ -1,25 +1,30 @@
 # iQOO Neo8 解锁操作指南
 
-> 适用：iQOO Neo8 `V2301A / PD2301`，固件 `PD2301[_字母]_A_16.3.17.0.W10`，内核 `5.10.246-gki-g8c3d0d7851ff`，A/B 分区。  
+> 适用：使用同一 `devinfo` 结构的 vivo / iQOO 骁龙设备，A/B 分区。  
+> 参考机：iQOO Neo8 `V2301A / PD2301`。  
 > 原理和证据见 [`principle.md`](principle.md)；救砖见 [`recovery.md`](recovery.md)。
 
 ## 1. 适用范围
 
 | 项目 | 要求 |
 | --- | --- |
-| 机型 | `V2301A` |
-| 设备代号 | `PD2301` |
-| 固件 | `PD2301[_字母]_A_16.3.17.0.W10`（例如 `PD2301E_A_16.3.17.0.W10`） |
-| 内核 | `5.10.246-gki-g8c3d0d7851ff` |
-| 平台 | `taro`（骁龙 8+ 降频版） |
+| 机型 | vivo / iQOO 骁龙设备，`devinfo` 结构匹配；参考机 Neo8 `V2301A / PD2301` |
+| 芯片 | 已报告：骁龙 8 Gen1 / 8+ Gen1 / 8 Gen2；8 Gen3 / 8 Elite Gen5 可写入但可能卡 unlock2 校验 |
+| 系统版本 | 不限制；不再按固件号、内核或机型做白名单 |
 | 分区布局 | A/B（`_a` / `_b`） |
-| 特殊点 | 没有 `init_boot`，init ramdisk 在 `boot_<slot>` |
 | 起始状态 | `ro.boot.flash.locked=1`、`device_state=locked`、`verifiedbootstate=green` |
 | 前提 | 已取得临时 Root，Shell / UID 2000 可用 `su` |
 
-固件名允许 `PD2301` 后带一个字母；工具不接受其他版本号、其他机型和内核。不要为了“通过”修改检查逻辑。
+工具会检查：
 
-> 目前已有两台独立设备的成功报告，但第二台的完整日志/固件细节未公开。样本仍然有限，不能保证所有批次和变体成功。
+- `devinfo` 是否正好 4096 字节、头部是否为 `ANDROID-BOOT!`、`0x0D/0x0E` 是否仍为 `00 00`。
+- 槽位是否为 `_a` / `_b`。
+- 起始锁定状态是否为 `1 / locked / green`。
+- `boot` 等分区是否存在；尺寸从本机读取，不再和固定值比较。
+
+不再检查机型、固件号和内核版本。放宽限制不等于所有设备都安全：`devinfo` 结构不同时仍会拒绝写入。
+
+> 已有两台独立设备的成功报告，但第二台的完整日志/固件细节未公开。样本仍然有限，不能保证所有批次和变体成功。
 
 ## 2. 前置准备
 
@@ -33,13 +38,13 @@
 
 ## 3. 只读检查
 
-先确认环境和状态：
+先确认环境和状态（属性值只是参考机示例）：
 
 ```text
-adb shell getprop ro.product.model                 # V2301A
-adb shell getprop ro.product.device                # PD2301
-adb shell getprop ro.build.display.id              # PD2301[_字母]_A_16.3.17.0.W10
-adb shell uname -r                                 # 5.10.246-gki-g8c3d0d7851ff
+adb shell getprop ro.product.model                 # 机型，仅记录，不做白名单
+adb shell getprop ro.product.device                # 设备代号，仅记录
+adb shell getprop ro.build.display.id              # 固件版本，仅记录
+adb shell uname -r                                 # 内核，仅记录
 adb shell getprop ro.boot.slot_suffix              # _a 或 _b
 adb shell getprop ro.boot.flash.locked             # 1
 adb shell getprop ro.boot.vbmeta.device_state      # locked
@@ -49,22 +54,22 @@ adb shell "su -c id"                               # 必须 uid=0
 adb shell "su -c getenforce"
 ```
 
-确认六个分区存在且尺寸正确：
+确认分区存在；`devinfo` 必须是 4096，其他分区尺寸按本机实际值记录：
 
 ```text
-adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/devinfo'"       # 4096
-adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/boot_a'"       # 100663296
-adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/abl_a'"        # 16777216
-adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/vbmeta_a'"     # 65536
-adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/xbl_a'"        # 7340032
-adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/uefi_a'"       # 5242880
+adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/devinfo'"       # 必须 4096
+adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/boot_a'"       # 本机实际值
+adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/abl_a'"        # 本机实际值
+adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/vbmeta_a'"     # 本机实际值
+adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/xbl_a'"        # 本机实际值
+adb shell "su -c 'blockdev --getsize64 /dev/block/by-name/uefi_a'"       # 本机实际值
 ```
 
-`_b` 槽位把 `_a` 换成 `_b`；`devinfo` 不分槽。
+`_b` 槽位把 `_a` 换成 `_b`；`devinfo` 不分槽。部分设备没有 `uefi` / `xbl` 等独立分区，工具会跳过并记录。
 
 ## 4. 手动流程
 
-### 4.1 备份六个分区
+### 4.1 备份分区
 
 对 `devinfo`、`boot_<slot>`、`abl_<slot>`、`vbmeta_<slot>`、`xbl_<slot>`、`uefi_<slot>`：
 
@@ -107,7 +112,7 @@ assert [i for i, (a, b) in enumerate(zip(original, candidate)) if a != b] == [13
 
 写入前再次确认：
 
-- 序列号、机型、固件、内核、槽位和起始锁定属性未变。
+- 序列号、槽位和起始锁定属性未变。
 - `boot_id` 与备份时相同；如果重启过，必须重新检查和备份。
 - Root 仍有效。
 - 手机当前 `devinfo` 哈希等于本次备份原件哈希。
@@ -171,7 +176,7 @@ adb shell getprop ro.boot.verifiedbootstate   # orange
 
 目录：`neo8/tool/`
 
-- `env-check.bat`：只读检测电脑、驱动、连接、机型、Root。
+- `env-check.bat`：只读检测电脑、驱动、连接、槽位、Root。
 - `start-tool.bat`：菜单 1 检查；2 只备份；3 备份并解锁；4 fastboot 验证/返回系统。
 
 使用步骤：

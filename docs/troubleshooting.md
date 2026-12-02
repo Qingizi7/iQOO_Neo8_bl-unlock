@@ -27,21 +27,27 @@ adb: error: cannot create file/directory '...\boot.img': No such file or directo
 adb -s <序列号> pull <REMOTE_DIR>/boot.img D:\test\boot.img
 ```
 
-## 2. 环境检测提示“不支持的 Firmware”
+## 2. 环境检测不再拦截机型/固件/内核
 
-工具接受：
+v2.0 起工具取消了机型、固件号和内核白名单，只保留这些前置检查：
 
-```text
-PD2301[_字母]_A_16.3.17.0.W10
-```
+- 槽位必须是 `_a` 或 `_b`。
+- 起始状态必须是 `1 / locked / green`。
+- `devinfo` 必须是 4096 字节，头部是 `ANDROID-BOOT!`，`0x0D/0x0E` 仍为 `00 00`。
+- `boot_<slot>` 必须存在；`abl` / `vbmeta` / `xbl` / `uefi` 缺失时会跳过并记录。
 
-例如 `PD2301E_A_16.3.17.0.W10` 可以通过。以下仍会拒绝：
+如果仍然被拒绝，看提示里具体是哪一项，不要修改脚本绕过。`devinfo` 结构或起始状态不符时，写入可能直接导致无法启动。
 
-- `PD2301EE_A_...`
-- `PD2301E_A_16.3.18.0.W10`
-- 其他机型、其他内核
+## 2.1 写入成功但卡在 unlock2 校验
 
-不要修改脚本绕过检查。其他固件的 `devinfo` 布局或 ABL 行为可能不同。
+已报告：骁龙 8 Gen3 / 8 Elite Gen5 可以写入 `devinfo`，但启动时会卡在 unlock2 校验。这种情况目前没有通用解决办法，不建议作为主力机尝试。
+
+如果已经卡住：
+
+- 不要反复写 `devinfo`，不要清数据后重试。
+- 用本机备份回写 `devinfo`，尝试恢复锁定状态并启动。
+- 仍无法启动时按 [`recovery.md`](recovery.md) 走 fastboot / recovery / 9008 / 售后。
+
 
 ## 3. Shell 没有 Root
 

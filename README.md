@@ -4,22 +4,22 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE)
-![Device](https://img.shields.io/badge/device-iQOO%20Neo8-00A98F)
+![Device](https://img.shields.io/badge/device-vivo%20%2F%20iQOO-00A98F)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 通过临时 Root 改写 `devinfo` 分区里的锁状态字节，让 ABL 在下次启动时按“已解锁”处理。
 
 > **非官方解锁。可能导致全部数据被清空、无法开机，并影响保修、OTA、Play Integrity。**
-> 仅支持本文列出的机型、固件范围和内核；不满足条件时工具会直接拒绝，请勿修改脚本绕过检查。
+> 工具不再限制机型、固件号和内核，但只适用于 `devinfo` 结构匹配的设备；检查不通过时请勿修改脚本绕过。
 
 ## Overview
 
-这是一个面向 **iQOO Neo8（V2301A / PD2301）** 的 Windows 菜单式工具，适配自 iQOO Neo7 竞速版的 `devinfo` 解锁思路。
+这是一个面向 **vivo / iQOO 骁龙设备** 的 Windows 菜单式工具，`devinfo` 解锁思路最初来自 iQOO Neo7 竞速版，参考验证机为 **iQOO Neo8（V2301A / PD2301）**。
 
 工具会：
 
-- 检查机型、固件、内核、A/B 槽位、分区尺寸和 `devinfo` 结构。
-- 自动备份 6 个分区：`devinfo`、`boot_<slot>`、`abl_<slot>`、`vbmeta_<slot>`、`xbl_<slot>`、`uefi_<slot>`。
+- 检查 A/B 槽位、起始锁定状态、`devinfo` 结构和分区；尺寸从本机读取，不再按机型写死。
+- 自动备份 `devinfo`、`boot_<slot>`、`abl_<slot>`、`vbmeta_<slot>`、`xbl_<slot>`、`uefi_<slot>`；不存在的可选分区会跳过并记录。
 - 只在电脑端生成“只差 2 字节”的 `devinfo` 候选，再推送到手机。
 - 写入后立即回读 4096 字节，逐字节校验。
 - 重启到 fastboot，用 `fastboot getvar unlocked` 验证，而不是只看 Android 属性。
@@ -37,31 +37,24 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 机型 | `V2301A` |
-| 设备代号 | `PD2301` |
-| 固件 | `PD2301[_字母]_A_16.3.17.0.W10`（例如 `PD2301E_A_16.3.17.0.W10`）（其他版本理论也通用） |
-| 内核 | `5.10.246-gki-g8c3d0d7851ff` |
-| 平台 | `taro`（骁龙 8+ 降频版） |
-| Android | 16 / OriginOS 6 |
+| 机型 | vivo / iQOO 骁龙设备，且 `devinfo` 结构匹配；参考机为 Neo8 `V2301A / PD2301` |
+| 芯片 | 已报告：骁龙 8 Gen1 / 8+ Gen1 / 8 Gen2；8 Gen3 / 8 Elite Gen5 可写入，但可能卡 unlock2 校验 |
+| 系统版本 | 不限制；工具不再按固件号、内核或机型做白名单 |
 | 分区布局 | A/B（`_a` / `_b` 自动识别） |
-| 特殊点 | 没有 `init_boot`，init ramdisk 位于 `boot_<slot>`（boot 镜像 v4） |
 | 起始状态 | `ro.boot.flash.locked=1`、`vbmeta.device_state=locked`、`verifiedbootstate=green` |
 | 前提 | 已取得临时 Root，Shell / UID 2000 可用 `su` |
 | 电脑 | Windows 10/11 + PowerShell 5.1 + USB 数据线 |
 | 空间 | 工具目录至少 512MB 空闲 |
 
-分区尺寸（工具会逐项检查）：
+分区尺寸不再写死，备份时从手机读取并记录：
 
-| 分区 | 大小（字节） |
+| 分区 | 要求 |
 | --- | --- |
-| `devinfo` | 4096 |
-| `boot_<slot>` | 100663296 |
-| `abl_<slot>` | 16777216 |
-| `vbmeta_<slot>` | 65536 |
-| `xbl_<slot>` | 7340032 |
-| `uefi_<slot>` | 5242880 |
+| `devinfo` | 必须正好 4096 字节 |
+| `boot_<slot>` | 必需，尺寸按本机实际值 |
+| `abl` / `vbmeta` / `xbl` / `uefi` | 可选；存在则备份，缺失则跳过 |
 
-> 固件名允许 `PD2301` 后带一个字母。其他版本号、其他机型、其他内核会直接拒绝。
+> 放宽限制不等于所有设备都安全：如果 `devinfo` 结构不同，工具会在写入前拒绝。骁龙 8 Gen3 / 8 Elite Gen5 已报告会卡在 unlock2 校验，目前不建议作为主力机尝试。
 
 ## Repository layout
 
@@ -125,7 +118,7 @@ adb shell getprop ro.boot.verifiedbootstate   # orange
 | [`docs/neo8-unlock-guide.md`](docs/neo8-unlock-guide.md) | 支持范围、手动流程、自动化菜单、永久 Root |
 | [`docs/principle.md`](docs/principle.md) | 启动链、devinfo 结构、ABL 读取路径、`secure` 与 `unlocked` 的区别、数据清空原因 |
 | [`docs/recovery.md`](docs/recovery.md) | fastboot / recovery / 9008 / 售后救砖与回退 |
-| [`docs/troubleshooting.md`](docs/troubleshooting.md) | `adb pull` 路径错误、固件识别、Root、fastboot 等常见问题 |
+| [`docs/troubleshooting.md`](docs/troubleshooting.md) | `adb pull` 路径错误、unlock2 卡校验、Root、fastboot 等常见问题 |
 
 ### ABL analysis scripts
 
@@ -142,7 +135,9 @@ python abl_crosscheck.py <abl_payload.bin>
 ## Safety and limits
 
 - 非官方解锁，可能无法启动、丢失全部数据。
+- 已报告骁龙 8 Gen1 / 8+ Gen1 / 8 Gen2 可用且不限系统版本；**骁龙 8 Gen3 / 8 Elite Gen5 会卡 unlock2 校验**，不建议尝试。
 - 已有 **两台独立设备** 的成功报告；第二台的完整日志/固件细节未公开，样本仍然有限。
+- 取消机型白名单只代表不再预先拦截，不代表任意 vivo/iQOO 设备都适配；`devinfo` 结构检查失败时仍会拒绝。
 - 自动流程仍是菜单式操作，写入前必须输入 `UNLOCK <序列号>`。
 - 工具只写 `devinfo`，不写其他分区。不要额外调用 `fastboot flashing unlock`、回锁、格式化或 AVB 禁用命令作为“补充尝试”。
 - `secure: yes` 与 `unlocked: yes` 可以同时存在，不是失败。

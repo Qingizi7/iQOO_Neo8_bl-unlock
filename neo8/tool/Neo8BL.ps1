@@ -9,20 +9,12 @@ $script:WriteUnverified = $false
 $script:LastCase = $null
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
 $script:Profile = @{
-    Model = 'V2301A'; Device = 'PD2301'
-    # 允许 PD2301 后带一个字母的固件变体，例如 PD2301E_A_16.3.17.0.W10。
-    FirmwarePattern = '^PD2301[A-Z]?_A_16\.3\.17\.0\.W10$'
-    Kernel = '5.10.246-gki-g8c3d0d7851ff'
-    # Neo8 本机没有可用的外部参考哈希：机型/固件/内核/槽位/尺寸与 devinfo 结构作为前置条件，
-    # 各分区哈希只做“本次备份与实际分区一致”的自校验，不套用其他设备的镜像指纹。
-    Partitions = [ordered]@{
-        devinfo = @{ Size = 4096; Hash = $null }
-        boot = @{ Size = 100663296; Hash = $null }
-        abl = @{ Size = 16777216; Hash = $null }
-        vbmeta = @{ Size = 65536; Hash = $null }
-        xbl = @{ Size = 7340032; Hash = $null }
-        uefi = @{ Size = 5242880; Hash = $null }
-    }
+    # 不再限制机型、固件和内核：使用同一 devinfo 结构的 vivo/iQOO 骁龙设备都可尝试。
+    # 已报告可用：骁龙 8 Gen1 / 8+ Gen1 / 8 Gen2（不限系统版本）。
+    # 骁龙 8 Gen3 / 8 Elite Gen5 也能写入，但可能卡在 unlock2 校验，不保证能进系统。
+    # 分区尺寸不写死，备份时从手机读取；devinfo 必须正好 4096 字节。
+    Partitions = @('devinfo', 'boot', 'abl', 'vbmeta', 'xbl', 'uefi')
+    RequiredPartitions = @('devinfo', 'boot')
 }
 
 function Write-Log([string]$Message) {
@@ -167,19 +159,14 @@ function Get-Identity([string]$Serial) {
 }
 
 function Assert-Profile($Identity, [switch]$ForUnlock) {
-    foreach ($key in @('Model', 'Device', 'Kernel')) {
-        if ($Identity.$key -cne $script:Profile[$key]) { throw "不支持的 $key：$($Identity.$key)。仅支持本机实测的 Neo8 机型与内核。" }
-    }
-    if ($Identity.Firmware -cnotmatch $script:Profile.FirmwarePattern) {
-        throw "不支持的 Firmware：$($Identity.Firmware)。仅支持 PD2301[_字母]_A_16.3.17.0.W10（型号后缀允许一个字母）。"
-    }
+    # 不再按机型/固件/内核做白名单；只检查 devinfo 方案依赖的槽位和起始锁定状态。
     if ($Identity.Slot -notin @('_a', '_b')) { throw "分区槽位异常：$($Identity.Slot)。必须为 _a 或 _b。" }
     if ($ForUnlock) {
         if ($Identity.Locked -eq '0' -or $Identity.State -eq 'unlocked' -or $Identity.Verified -eq 'orange') {
             throw '系统报告已解锁。拒绝重复修改；如需核实，请使用 fastboot 验证菜单。'
         }
         if ($Identity.Locked -cne '1' -or $Identity.State -cne 'locked' -or $Identity.Verified -cne 'green') {
-            throw '起始解锁状态不符合本次实测条件，停止写入。'
+            throw '起始解锁状态不符合条件，停止写入。'
         }
     }
 }
@@ -246,7 +233,7 @@ function New-Backup($Identity) {
     if ($drive.AvailableFreeSpace -lt 512MB) { throw '工具所在磁盘可用空间不足 512MB，请先腾出空间。' }
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $case = [pscustomobject]@{
-        ToolVersion = '1.2-neo8'; Identity = $Identity; Directory = $directory
+        ToolVersion = '2.0-devinfo'; Identity = $Identity; Directory = $directory
         Remote = '/data/local/tmp/neo8bl-' + [Guid]::NewGuid().ToString('N')
         State = 'created'; Updated = ''; Partitions = [ordered]@{}
     }
@@ -257,22 +244,36 @@ function New-Backup($Identity) {
     # still write into a shell-owned directory.
     $created = Invoke-Adb $Identity.Serial @('shell', "mkdir -p $($case.Remote) && chmod 755 $($case.Remote)")
     Require-OK $created '创建手机临时目录失败'
-    foreach ($partition in $script:Profile.Partitions.Keys) {
+    foreach ($partition in $script:Profile.Partitions) {
         Say ('备份 ' + $partition + ' ……')
         $source = if ($partition -ceq 'devinfo') { '/dev/block/by-name/devinfo' } else { '/dev/block/by-name/' + $partition + $Identity.Slot }
+        $sizeText = (Invoke-Root $Identity.Serial "if [ -b $source ]; then blockdev --getsize64 $source; else echo MISSING; fi").Trim()
+        if ($sizeText -ceq 'MISSING' -and $partition -cne 'devinfo') {
+            # 有些设备的 uefi / vbmeta 等分区不分槽，回退到不带槽位的名字。
+            $alternate = '/dev/block/by-name/' + $partition
+            $alternateText = (Invoke-Root $Identity.Serial "if [ -b $alternate ]; then blockdev --getsize64 $alternate; else echo MISSING; fi").Trim()
+            if ($alternateText -cne 'MISSING') { $source = $alternate; $sizeText = $alternateText }
+        }
+        if ($sizeText -ceq 'MISSING') {
+            if ($script:Profile.RequiredPartitions -contains $partition) { throw "缺少必需分区：$partition" }
+            Say ("该设备没有 $partition 分区，已跳过") Yellow
+            $case.Partitions[$partition] = @{ Size = 0; Hash = 'skipped' }
+            Save-Case $case 'backing_up'
+            continue
+        }
+        if ($sizeText -notmatch '^\d+$') { throw "分区 $partition 大小异常：$sizeText" }
+        $size = [long]$sizeText
+        if ($partition -ceq 'devinfo' -and $size -ne 4096) { throw "devinfo 大小异常：$size（必须为 4096）" }
         $remotePath = $case.Remote + '/' + $partition + '.img'
         $localPath = Join-Path $directory ($partition + '.img')
-        $size = Invoke-Root $Identity.Serial "test -b $source && blockdev --getsize64 $source"
-        $expected = $script:Profile.Partitions[$partition]
-        if ($size.Trim() -cne [string]$expected.Size) { throw "分区 $partition 大小异常：$size" }
         $null = Invoke-Root $Identity.Serial "dd if=$source of=$remotePath bs=4096 && chmod 644 $remotePath" 180
         $remoteHash = Get-RemoteDigest $Identity.Serial $remotePath
         $pulled = Invoke-Adb $Identity.Serial @('pull', $remotePath, $localPath) 180
         Require-OK $pulled ('下载备份失败：' + $partition)
-        if ((Get-Item -LiteralPath $localPath).Length -ne $expected.Size) { throw "电脑上的 $partition 备份长度不正确" }
+        if ((Get-Item -LiteralPath $localPath).Length -ne $size) { throw "电脑上的 $partition 备份长度不正确" }
         $localHash = Get-FileDigest $localPath
         if ($localHash -cne $remoteHash) { throw "备份传输校验失败：$partition" }
-        $case.Partitions[$partition] = @{ Size = $expected.Size; Hash = $localHash }
+        $case.Partitions[$partition] = @{ Size = $size; Hash = $localHash }
         Save-Case $case 'backing_up'
     }
     Save-Case $case 'backup_complete'
@@ -281,14 +282,17 @@ function New-Backup($Identity) {
 }
 
 function Assert-BackupProfile($Case) {
-    foreach ($partition in $script:Profile.Partitions.Keys) {
+    foreach ($partition in $script:Profile.RequiredPartitions) {
         if (-not $Case.Partitions.Contains($partition)) { throw "备份不完整：缺少 $partition" }
+    }
+    foreach ($partition in $Case.Partitions.Keys) {
+        $entry = $Case.Partitions[$partition]
+        if ($entry.Hash -ceq 'skipped') { continue }
         $path = Join-Path $Case.Directory ($partition + '.img')
-        $expected = $script:Profile.Partitions[$partition]
-        if ((Get-Item -LiteralPath $path).Length -ne $expected.Size) { throw "备份长度被改变：$partition" }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "备份文件缺失：$partition" }
+        if ((Get-Item -LiteralPath $path).Length -ne [long]$entry.Size) { throw "备份长度被改变：$partition" }
         $actual = Get-FileDigest $path
-        if ($actual -cne $Case.Partitions[$partition].Hash) { throw "备份内容被改变：$partition" }
-        if ($expected.Hash -and $actual -cne $expected.Hash) { throw "$partition 指纹与实测固件不同。备份已保留，拒绝解锁；不要强行绕过。" }
+        if ($actual -cne $entry.Hash) { throw "备份内容被改变：$partition" }
     }
 }
 
@@ -296,8 +300,8 @@ function Confirm-Unlock([string]$Serial) {
     Say ''
     Say '========== 写入前的风险提示 ==========' Yellow
     Say '1. 这是非官方解锁。操作失败可能无法启动，备份不保证一定能救回。' Yellow
-    Say '2. 参考实测案例清空了全部用户数据。请先另行备份照片、聊天和账号恢复信息。' Yellow
-    Say '3. 仅支持 V2301A / PD2301 的 PD2301[_字母]_A_16.3.17.0.W10；其他固件会直接拒绝执行。' Yellow
+    Say '2. 解锁后大概率需要清空全部用户数据。请先另行备份照片、聊天和账号恢复信息。' Yellow
+    Say '3. 已报告可用：骁龙 8 Gen1 / 8+ Gen1 / 8 Gen2（不限系统版本）；8 Gen3 / 8 Elite Gen5 可能卡 unlock2 校验。' Yellow
     Say '4. 写入内容仅为 devinfo 的 0x0D/0x0E 两个字节，不改动其他分区。' Yellow
     Say '5. 写入期间不要拔线、关闭窗口或重启。工具不提供回锁，也不会刷其他人的镜像。' Yellow
     Say ('目标手机序列号：' + $Serial) Cyan
@@ -399,8 +403,9 @@ function Reboot-AndVerify($Case) {
 
 function Show-Risks {
     Say '流程：取得临时 Root → 授权 Shell → 检测环境 → 自动备份 → 确认风险 → 解锁与验证 → 按手机提示完成后续设置。'
-    Say '支持：V2301A / PD2301，PD2301[_字母]_A_16.3.17.0.W10，5.10.246-gki-g8c3d0d7851ff（A/B，自动识别槽位）。'
-    Say '工具锁定机型、固件、内核、槽位和分区尺寸；本机无外部参考哈希，不套用其他设备的镜像指纹。'
+    Say '支持：使用同一 devinfo 结构的 vivo/iQOO 骁龙设备；已报告 8 Gen1 / 8+ Gen1 / 8 Gen2 可用，且不限系统版本。'
+    Say '8 Gen3 / 8 Elite Gen5 也能写入，但可能卡在 unlock2 校验，不保证能进系统。' Yellow
+    Say '不再限制机型、固件和内核；只校验槽位、devinfo 结构、起始锁定状态和分区尺寸（尺寸从本机读取）。'
     Say '风险：清空数据、账号需重新登录、启动失败；备份不是一定可用的救砖保证。' Yellow
     Say '已解锁设备禁止重复解锁。本工具不负责临时提权，不自动清除数据，不自动安装永久 Root。'
     Say '永久 Root 请按对应项目的官方说明另行安装，使用目标设备当前固件的原始启动镜像制作补丁。'
@@ -412,7 +417,7 @@ function Start-Neo8Tool {
     $logs = Join-Path $script:ToolRoot 'logs'
     New-Item -ItemType Directory -Path $logs -Force | Out-Null
     $script:LogPath = Join-Path $logs ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
-    Say 'iQOO Neo8 BL 工具（V2301A / PD2301）v1.2'
+    Say 'vivo / iQOO devinfo BL 工具 v2.0'
     Say '请先取得临时 Root 后再使用；解锁有清空数据及无法启动风险，请先阅读使用说明。' Yellow
     Find-Tools
     while ($true) {
@@ -433,7 +438,7 @@ function Start-Neo8Tool {
                     $identity = Get-Identity $serial
                     Show-Identity $identity
                     Assert-Profile $identity
-                    Say '机型、固件、内核、槽位与实测配置一致；分区尺寸和 devinfo 结构会在备份时进一步确认。'
+                    Say '槽位与起始锁定状态符合条件；分区尺寸和 devinfo 结构会在备份时进一步确认。'
                     Assert-Root $serial
                     Say 'Shell 已取得 Root。' Green
                 }

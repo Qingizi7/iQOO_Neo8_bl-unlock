@@ -70,7 +70,7 @@ vivo/Qualcomm 新机可能要求签名或授权 firehose；公开工具未必能
 
 ## 6. 刷坏 system / GSI 的情况
 
-六个分区的备份不够。需要：
+分区备份不够。需要：
 
 - 原厂 `super` 镜像或完整固件包；
 - fastbootd / EDL 写入；

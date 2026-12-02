@@ -53,8 +53,8 @@ function Check-AndroidEnvironment([string]$Serial) {
         try {
             Assert-Profile $identity
             $matchesProfile = $true
-            Add-EnvCheck 'PASS' '工具支持的机型、固件、内核和槽位' '与支持版本一致。解锁前还会进一步检查，当前检测通过不代表保证成功。'
-        } catch { Add-EnvCheck 'FAIL' '工具适配检查' $_.Exception.Message }
+            Add-EnvCheck 'PASS' '工具前置检查（槽位与起始状态）' '不再限制机型、固件和内核；解锁前还会检查 devinfo 结构与分区。当前检测通过不代表保证成功。'
+        } catch { Add-EnvCheck 'FAIL' '工具前置检查' $_.Exception.Message }
         Add-EnvCheck 'INFO' '系统报告的 BL 状态' ('{1}（locked 为未解锁，unlocked 为已解锁；以 fastboot 验证为准）。' -f $identity.Locked, $identity.State, $identity.Verified)
         if ($identity.Locked -eq '0' -or $identity.State -eq 'unlocked') {
             Add-EnvCheck 'INFO' '重复操作提醒' '系统报告已经解锁，无须再执行解锁。'
@@ -66,7 +66,7 @@ function Check-AndroidEnvironment([string]$Serial) {
             } catch {
                 Add-EnvCheck 'WARN' 'Shell Root 权限未就绪' ('先取得临时 Root，并在管理器里授权 Shell / UID 2000。' + $_.Exception.Message)
             }
-        } else { Add-EnvCheck 'INFO' 'Shell Root 检查' '机型或固件不适配，未向这台设备请求 Root。' }
+        } else { Add-EnvCheck 'INFO' 'Shell Root 检查' '槽位或起始状态异常，未向这台设备请求 Root。' }
     } catch { Add-EnvCheck 'FAIL' '读取手机信息失败' $_.Exception.Message }
 }
 
@@ -127,7 +127,7 @@ function Start-EnvironmentCheck {
     $stem = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $script:LogPath = Join-Path $directory ($stem + '.commands.log')
     $report = Join-Path $directory ($stem + '.txt')
-    Say 'iQOO Neo8 环境检测'
+    Say 'vivo / iQOO devinfo 环境检测'
     Say '只检查电脑和手机状态，不重启、不解锁、不写分区。手机可能出现 Shell Root 授权提示。'
     Add-EnvCheck 'PASS' 'Windows PowerShell' ($PSVersionTable.PSVersion.ToString())
     $drive = New-Object IO.DriveInfo([IO.Path]::GetPathRoot($script:ToolRoot))
@@ -161,7 +161,7 @@ function Start-EnvironmentCheck {
     $pending = @($script:EnvChecks | Where-Object Level -eq 'WARN').Count
     Say ''
     Say ("检测结束：$failed 项未通过，$pending 项待处理或尚未验证。请按对应提示处理。")
-    $lines = @('iQOO Neo8 环境检测报告', (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), '')
+    $lines = @('vivo / iQOO devinfo 环境检测报告', (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), '')
     foreach ($check in $script:EnvChecks) { $lines += ('[{0}] {1}' -f $check.Level, $check.Title); $lines += $check.Detail; $lines += '' }
     $lines += "未通过：$failed；待处理/未验证：$pending。检测不等于最终解锁适配确认。"
     [IO.File]::WriteAllLines($report, [string[]]$lines, $script:Utf8)

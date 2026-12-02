@@ -138,7 +138,8 @@ ro.boot.verifiedbootstate   = orange
 - **不是官方解锁令牌流程**：没有走 `fastboot flashing unlock`，没有厂商解锁令牌。
 - **不是熔丝级解锁**：从可写 `devinfo` 生效来看，这条路径没有依赖一次性熔丝；也没有证据表明烧了熔丝。
 - **不是关闭 secure boot**：`secure: yes` 仍在。
-- **只对匹配的固件布局可靠**：`devinfo` 结构、ABL 逻辑和分区尺寸随固件变化；工具会检查机型、内核、槽位、尺寸和 `devinfo` 结构，不匹配就拒绝。
+- **只对匹配的 `devinfo` 结构可靠**：方案放宽了机型/固件/内核白名单，已报告骁龙 8 Gen1 / 8+ Gen1 / 8 Gen2 可用，但工具仍会校验 `devinfo` 的 4096 长度、magic、`0x0D/0x0E` 初始值、槽位和起始锁定状态。骁龙 8 Gen3 / 8 Elite Gen5 已报告会卡在 unlock2 校验。
+- **不是所有版本都等价**：同一结构不代表 ABL 的后续校验相同；`unlocked: yes` 只证明状态位生效，不证明能启动或刷机。
 
 ## 11. 证据链
 
